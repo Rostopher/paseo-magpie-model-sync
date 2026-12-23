@@ -10,7 +10,7 @@ export default function contribute(server: PluginServerContext) {
   let timer: ReturnType<typeof setInterval> | undefined;
   let lastResult = EMPTY_RESULT;
   let running: Promise<SyncResult> | undefined;
-  let paseo: import("@getpaseo/client").PaseoApi | undefined;
+  let paseo: Parameters<Parameters<PluginServerContext["addHook"]>[1]>[1]["paseo"] | undefined;
   let initialSyncStarted = false;
 
   const readValues = async () => {
