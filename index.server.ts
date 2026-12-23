@@ -3,7 +3,7 @@ import { syncRpc, statusRpc } from "./shared/rpc";
 import { magpieSyncSettings, type SyncResult } from "./shared/settings";
 import { MIN_SYNC_INTERVAL_MINUTES, synchronizeMagpieModels } from "./server/sync";
 
-const EMPTY_RESULT: SyncResult = { added: 0, existing: 0, skipped: 0, errors: [], sourceFiles: [], syncedAt: null };
+const EMPTY_RESULT: SyncResult = { added: 0, existing: 0, removed: 0, skipped: 0, errors: [], sourceFiles: [], syncedAt: null };
 
 export default function contribute(server: PluginServerContext) {
   const settings = server.registerSettings(magpieSyncSettings);
@@ -25,7 +25,11 @@ export default function contribute(server: PluginServerContext) {
       try {
         const values = await readValues();
         if (!values.enabled) return lastResult;
-        const result = await synchronizeMagpieModels(paseo, values.magpieModelsDir);
+        const result = await synchronizeMagpieModels(paseo, {
+          settingsPath: values.claudeSettingsPath,
+          targetProvider: values.targetProvider,
+          excludePatterns: values.excludePatterns,
+        });
         lastResult = result;
         return result;
       } catch (error) {

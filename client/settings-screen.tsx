@@ -2,8 +2,12 @@ import { useEffect, useState } from "react";
 import { Text, View } from "react-native";
 import { useRpc, useSettings, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { SettingsAction, SettingsCard, SettingsInput, SettingsSection, SettingsSwitch } from "@getpaseo/plugin/client/ui";
-import { magpieSyncSettings } from "../shared/settings";
+import { DEFAULT_TARGET_PROVIDER, magpieSyncSettings, type SyncResult } from "../shared/settings";
 import { statusRpc, syncRpc } from "../shared/rpc";
+
+function summary(result: SyncResult): string {
+  return "新增 " + result.added + "，保留 " + result.existing + "，移除 " + result.removed + "，跳过 " + result.skipped;
+}
 
 export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
   const settings = useSettings(magpieSyncSettings);
@@ -23,7 +27,7 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
     const result = await sync({ force: true });
     const next = { ...values, lastSync: result.syncedAt, lastResult: result };
     await settings.save(next, settings.revision);
-    setStatusText(result.errors.length ? result.errors.join("；") : "同步完成，新增 " + result.added + " 个，已存在 " + result.existing + " 个");
+    setStatusText(result.errors.length ? result.errors.join("；") : "同步完成：" + summary(result));
   };
   return <View style={{ flex: 1, padding: layout.compact ? 16 : 24, backgroundColor: theme.colors.surface0 }}>
     <SettingsSection title="Magpie Claude 模型同步">
@@ -31,11 +35,13 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
         <SettingsSwitch label="启用插件" value={values.enabled} onValueChange={(enabled) => save({ ...values, enabled })} />
         <SettingsSwitch label="自动同步" value={values.autoSync} onValueChange={(autoSync) => save({ ...values, autoSync })} />
         <SettingsInput label="同步间隔（分钟，最小 15）" initialValue={String(values.intervalMinutes)} onChangeText={(text) => { const parsed = Number.parseInt(text, 10); if (Number.isFinite(parsed)) save({ ...values, intervalMinutes: Math.max(15, parsed) }); }} />
-        <SettingsInput label="Magpie models 目录" hint="留空使用 ~/.cache/magpie/models" initialValue={values.magpieModelsDir} onChangeText={(magpieModelsDir) => save({ ...values, magpieModelsDir })} />
+        <SettingsInput label="目标 provider" hint={"Paseo 里由插件维护模型列表的 provider，默认 " + DEFAULT_TARGET_PROVIDER} initialValue={values.targetProvider} onChangeText={(targetProvider) => save({ ...values, targetProvider })} />
+        <SettingsInput label="Claude Code settings.json" hint="Magpie 写入模型列表的文件，留空使用 ~/.claude/settings.json" initialValue={values.claudeSettingsPath} onChangeText={(claudeSettingsPath) => save({ ...values, claudeSettingsPath })} />
+        <SettingsInput label="排除规则" hint="正则，逗号分隔，不区分大小写；模型 ID 或名称匹配即不同步" initialValue={values.excludePatterns.join(", ")} onChangeText={(text) => save({ ...values, excludePatterns: text.split(",").map((item) => item.trim()).filter(Boolean) })} />
         <SettingsAction label="手动同步" actionLabel="立即同步" onPress={() => { void runSync(); }} disabled={settings.saving} />
       </SettingsCard>
     </SettingsSection>
     <Text style={{ color: theme.colors.foregroundMuted, marginTop: 16 }}>{statusText || (values.lastSync ? "最近同步：" + values.lastSync : "尚未同步")}</Text>
-    {values.lastResult ? <Text style={{ color: theme.colors.foregroundMuted, marginTop: 8 }}>新增 {values.lastResult.added}，已存在 {values.lastResult.existing}，跳过 {values.lastResult.skipped}</Text> : null}
+    {values.lastResult ? <Text style={{ color: theme.colors.foregroundMuted, marginTop: 8 }}>{summary(values.lastResult)}</Text> : null}
   </View>;
 }

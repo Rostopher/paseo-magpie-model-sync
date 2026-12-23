@@ -5,192 +5,123 @@ import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { SyncResult } from "../shared/settings";
 
 type PaseoApi = PluginHandlerContext["paseo"];
+type ThinkingOption = { id: string; label: string; isDefault?: boolean };
+export type ProviderModel = { id: string; label: string; isDefault?: boolean; thinkingOptions?: ThinkingOption[] };
+export type SyncOptions = { settingsPath: string; targetProvider: string; excludePatterns: readonly string[] };
 
-const DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export const MIN_SYNC_INTERVAL_MINUTES = 15;
 
-type MagpieModel = { ID?: unknown; Name?: unknown; Efforts?: unknown };
-type AdditionalModel = { id: string; label: string; thinkingOptions?: Array<{ id: string; label: string; isDefault?: boolean }> };
+const EFFORT_LABELS: Record<string, string> = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra High", max: "Max" };
 
 function asObject(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 
-function displayName(source: "magua" | "tokenhub", id: string, rawName: unknown): string {
-  const modelName = typeof rawName === "string" && rawName.trim() ? rawName.trim() : id;
-  const cleaned = modelName.replace(/\s*[·•]\s*Claude Code\s*$/i, "").replace(/^Claude\s+/i, "").trim();
-  const match = cleaned.match(/\b(Opus|Sonnet|Haiku|Fable)\s+([0-9]+(?:[.-][0-9]+)*)\b/i);
-  const shortName = match ? match[1][0].toUpperCase() + match[1].slice(1).toLowerCase() + " " + match[2] : cleaned;
-  return source === "magua" ? "麻瓜 · " + shortName : "TokenHub · " + shortName;
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
-function thinkingOptions(raw: unknown, fallback = true): AdditionalModel["thinkingOptions"] {
-  const source = Array.isArray(raw) ? raw.filter((item): item is string => typeof item === "string") : [];
-  const ids = source.length ? Array.from(new Set(source)) : fallback ? Array.from(DEFAULT_EFFORTS) : [];
-  if (!ids.length) return undefined;
-  const known = new Set(DEFAULT_EFFORTS);
-  const ordered = [...ids.filter((id) => known.has(id as (typeof DEFAULT_EFFORTS)[number])), ...ids.filter((id) => !known.has(id as (typeof DEFAULT_EFFORTS)[number]))];
-  return ordered.map((id) => ({
-    id,
-    label: id === "xhigh" ? "Extra High" : id[0].toUpperCase() + id.slice(1),
-    ...(id === "high" ? { isDefault: true } : {}),
-  }));
+export function defaultClaudeSettingsPath(): string {
+  return join(homedir(), ".claude", "settings.json");
 }
 
-function parseModels(raw: unknown): MagpieModel[] {
-  const object = asObject(raw);
-  if (!object || !Array.isArray(object.models)) throw new Error("models 不是数组");
-  const models: MagpieModel[] = [];
-  for (const item of object.models) {
-    const model = asObject(item);
-    if (!model || typeof model.ID !== "string" || !model.ID.trim()) throw new Error("models 包含不完整条目");
-    models.push(model);
+// Magpie 写入的 CLAUDE_CODE_MODEL_CAPABILITIES 形如 "model=effort,xhigh_effort;model2=effort"
+export function parseCapabilities(raw: unknown): Map<string, string[]> {
+  const capabilities = new Map<string, string[]>();
+  if (typeof raw !== "string") return capabilities;
+  for (const entry of raw.split(";")) {
+    const [id = "", flags = ""] = entry.split("=");
+    if (!id.trim()) continue;
+    capabilities.set(id.trim().toLowerCase(), flags.split(",").map((flag) => flag.trim()).filter(Boolean));
   }
-  return models;
+  return capabilities;
 }
 
-export function mapMagpieModels(raw: unknown, source: "magua" | "tokenhub"): AdditionalModel[] {
-  const result: AdditionalModel[] = [];
-  for (const model of parseModels(raw)) {
-    const rawId = typeof model.ID === "string" ? model.ID.trim() : "";
-    const allowed = source === "magua" ? rawId.startsWith("claude/") : /^claude-/i.test(rawId);
-    if (!allowed) continue;
-    result.push({ id: source + "/" + rawId, label: displayName(source, rawId, model.Name), thinkingOptions: thinkingOptions(model.Efforts) });
+function thinkingOptions(flags: readonly string[] | undefined): ThinkingOption[] | undefined {
+  if (!flags?.includes("effort")) return undefined;
+  const levels = ["low", "medium", "high"];
+  if (flags.includes("xhigh_effort")) levels.push("xhigh");
+  if (flags.includes("max_effort")) levels.push("max");
+  return levels.map((id) => ({ id, label: EFFORT_LABELS[id] ?? id, ...(id === "high" ? { isDefault: true } : {}) }));
+}
+
+function compilePatterns(patterns: readonly string[]): RegExp[] {
+  return patterns.map((pattern) => pattern.trim()).filter(Boolean).map((pattern) => {
+    try { return new RegExp(pattern, "i"); } catch { throw new Error("排除规则不是合法的正则表达式: " + pattern); }
+  });
+}
+
+// 把 Magpie 写给 Claude Code 的 modelPicker.options 转成 Paseo provider 的 models
+export function buildModels(settings: unknown, excludePatterns: readonly string[]): { models: ProviderModel[]; skipped: number } {
+  const root = asObject(settings);
+  const options = asObject(root?.modelPicker)?.options;
+  if (!Array.isArray(options)) throw new Error("settings.json 里没有 modelPicker.options");
+  const capabilities = parseCapabilities(asObject(root?.env)?.CLAUDE_CODE_MODEL_CAPABILITIES);
+  const defaultModel = typeof root?.model === "string" ? root.model : "";
+  const excludes = compilePatterns(excludePatterns);
+  const models: ProviderModel[] = [];
+  const seen = new Set<string>();
+  let skipped = 0;
+  for (const item of options) {
+    const option = asObject(item);
+    const id = typeof option?.model === "string" ? option.model.trim() : "";
+    const label = typeof option?.label === "string" && option.label.trim() ? option.label.trim() : id;
+    // 不含 "/" 的是 opus、sonnet 这类别名，由 settings.json 的默认模型变量解析，不单独列出
+    if (!id.includes("/") || seen.has(id) || excludes.some((pattern) => pattern.test(id) || pattern.test(label))) {
+      skipped += 1;
+      continue;
+    }
+    seen.add(id);
+    // 末尾的 [1m] 是 Claude Code 的 1M 上下文标记，能力表的键不带它
+    const thinking = thinkingOptions(capabilities.get(id.replace(/\[1m\]$/, "").toLowerCase()));
+    models.push({ id, label, ...(id === defaultModel ? { isDefault: true } : {}), ...(thinking ? { thinkingOptions: thinking } : {}) });
   }
-  return result;
+  return { models, skipped };
 }
 
-async function readSource(path: string): Promise<unknown> {
+async function readJson(path: string): Promise<unknown> {
   const text = await readFile(path, "utf8");
   try { return JSON.parse(text) as unknown; } catch { throw new Error("JSON 解析失败: " + path); }
 }
 
-function modelPath(dir: string, file: string): string { return join(dir || join(homedir(), ".cache", "magpie", "models"), file); }
-
-function withoutContextSuffix(id: string): string {
-  return id.replace(/\[(?:1m|1M)\]$/i, "");
+function modelIds(models: unknown): string[] {
+  if (!Array.isArray(models)) return [];
+  return models.flatMap((item) => {
+    const id = asObject(item)?.id;
+    return typeof id === "string" ? [id] : [];
+  });
 }
 
-function providerPriority(id: string): number {
-  const lower = id.toLowerCase();
-  if (lower.includes("tokenhub")) return 0;
-  if (lower.includes("magua")) return 1;
-  if (lower.includes("workbuddy")) return 0;
-  if (lower.includes("qwen")) return 1;
-  return 2;
-}
-
-function modelPriority(id: string): [number, number] {
-  const lower = withoutContextSuffix(id).toLowerCase();
-  if (lower.includes("claude-opus-5-6")) return [0, providerPriority(id)];
-  if (lower.includes("claude-sonnet-5-6")) return [1, providerPriority(id)];
-  if (lower.includes("claude-sonnet-5-5")) return [2, providerPriority(id)];
-  if (lower.includes("deepseek-v4.1-flash")) return [3, providerPriority(id)];
-  return [100, 0];
-}
-
-function compareShownModels(left: { id: string; index: number }, right: { id: string; index: number }): number {
-  const [leftGroup, leftProvider] = modelPriority(left.id);
-  const [rightGroup, rightProvider] = modelPriority(right.id);
-  return leftGroup - rightGroup || leftProvider - rightProvider || left.index - right.index;
-}
-
-function prioritizedAdditionalIds(additional: readonly unknown[]): string[] {
-  return additional
-    .flatMap((item) => {
-      const object = asObject(item);
-      const id = typeof object?.id === "string" ? object.id : null;
-      if (!id) return [];
-      const lower = withoutContextSuffix(id).toLowerCase();
-      const isPriorityModel =
-        lower.includes("claude-opus-5-6") ||
-        lower.includes("claude-sonnet-5-6") ||
-        lower.includes("claude-sonnet-5-5") ||
-        lower.includes("deepseek-v4.1-flash");
-      if (!isPriorityModel) return [];
-      if (lower.includes("deepseek-v4.1-flash") && !/(workbuddy|qwen)/i.test(id)) return [];
-      if (lower.includes("deepseek-v4.1-flash")) return [id];
-      return /\[(?:1m|1M)\]$/i.test(id) ? [id] : [];
-    })
-    .sort((left, right) => compareShownModels({ id: left, index: 0 }, { id: right, index: 0 }));
-}
-
-function sortShownModels(shown: readonly string[], additional: readonly unknown[]): string[] {
-  const next = [...shown];
-  const shownIds = new Set(next);
-  for (const id of prioritizedAdditionalIds(additional)) {
-    if (!shownIds.has(id)) {
-      next.push(id);
-      shownIds.add(id);
-    }
+export async function synchronizeMagpieModels(paseo: PaseoApi, options: SyncOptions): Promise<SyncResult> {
+  const settingsPath = options.settingsPath.trim() || defaultClaudeSettingsPath();
+  const targetProvider = options.targetProvider.trim();
+  const result: SyncResult = { added: 0, existing: 0, removed: 0, skipped: 0, errors: [], sourceFiles: [settingsPath], syncedAt: new Date().toISOString() };
+  if (!targetProvider) return { ...result, errors: ["目标 provider 为空"] };
+  let built: ReturnType<typeof buildModels>;
+  try {
+    built = buildModels(await readJson(settingsPath), options.excludePatterns);
+  } catch (error) {
+    return { ...result, errors: [errorMessage(error)] };
   }
-  return next
-    .map((id, index) => ({ id, index }))
-    .sort(compareShownModels)
-    .map((entry) => entry.id);
+  result.skipped = built.skipped;
+  // 过滤后为空时不写配置，避免把 provider 的模型清空
+  if (!built.models.length) return { ...result, errors: ["过滤后没有可同步的模型，未改动配置"] };
+
+  const config = asObject((await paseo.config.get()).config);
+  const providers = asObject(config?.providers) ?? asObject(asObject(config?.agents)?.providers);
+  const provider = asObject(providers?.[targetProvider]);
+  if (!provider) {
+    return { ...result, errors: [`没有找到 provider「${targetProvider}」，请先在 Paseo 配置里创建它（extends: "claude"，env.ANTHROPIC_BASE_URL 指向 Magpie）`] };
+  }
+  const before = modelIds(provider.models);
+  const beforeIds = new Set(before);
+  const nextIds = new Set(built.models.map((model) => model.id));
+  result.added = built.models.filter((model) => !beforeIds.has(model.id)).length;
+  result.existing = built.models.length - result.added;
+  result.removed = before.filter((id) => !nextIds.has(id)).length;
+  if (JSON.stringify(provider.models ?? []) !== JSON.stringify(built.models)) {
+    // daemon 按 provider 浅合并 patch：只替换 models，env、label 等保持不变
+    await paseo.config.patch({ providers: { [targetProvider]: { models: built.models } } } as never);
+  }
+  return result;
 }
-
-export async function synchronizeMagpieModels(paseo: PaseoApi, configuredDir?: string): Promise<SyncResult> {
-  const dir = configuredDir?.trim() || join(homedir(), ".cache", "magpie", "models");
-  const sourceFiles = [modelPath(dir, "magua.json"), modelPath(dir, "tokenhub.json")];
-  const errors: string[] = [];
-  const candidates: AdditionalModel[] = [];
-  let skipped = 0;
-  for (const entry of [["magua", sourceFiles[0]], ["tokenhub", sourceFiles[1]]] as const) {
-    try {
-      const raw = await readSource(entry[1]);
-      const mapped = mapMagpieModels(raw, entry[0]);
-      const total = parseModels(raw).length;
-      skipped += Math.max(0, total - mapped.length);
-      candidates.push(...mapped);
-    }
-    catch (error) { errors.push(error instanceof Error ? error.message : String(error)); }
-  }
-  const syncedAt = new Date().toISOString();
-  if (errors.length) return { added: 0, existing: 0, skipped, errors, sourceFiles, syncedAt };
-
-  const current = await paseo.config.get();
-  const root = asObject(current.config);
-  const agents = asObject(root?.agents);
-  const providers = asObject(root?.providers) ?? asObject(agents?.providers);
-  const claude = asObject(providers?.claude);
-  if (!claude) throw new Error("agents.providers.claude 配置结构不符合预期");
-  if (claude.models !== undefined && !Array.isArray(claude.models)) throw new Error("claude.models 不是数组");
-  if (claude.additionalModels !== undefined && !Array.isArray(claude.additionalModels)) throw new Error("additionalModels 不是数组");
-  if (claude.shownModels !== undefined && !Array.isArray(claude.shownModels)) throw new Error("shownModels 不是数组");
-  const additional = Array.isArray(claude.additionalModels) ? [...claude.additionalModels] : [];
-  const shown = Array.isArray(claude.shownModels) ? [...claude.shownModels] : [];
-  const additionalIds = new Set(additional.flatMap((item) => { const object = asObject(item); return typeof object?.id === "string" ? [object.id] : []; }));
-  const shownIds = new Set(shown.filter((item): item is string => typeof item === "string"));
-  let added = 0;
-  let existing = 0;
-  const shownStrings = shown.filter((item): item is string => typeof item === "string");
-  const sortedShown = sortShownModels(shownStrings, additional);
-  const shownChanged = sortedShown.length !== shownStrings.length || sortedShown.some((id, index) => id !== shownStrings[index]);
-  let changed = shownChanged;
-  candidates.sort((left, right) => compareShownModels({ id: left.id, index: 0 }, { id: right.id, index: 0 }));
-  for (const model of candidates) {
-    const baseId = model.id;
-    const longId = baseId + "[1m]";
-    if (additionalIds.has(baseId) && additionalIds.has(longId)) existing += 1;
-    else {
-      if (!additionalIds.has(baseId)) { additional.push(model); additionalIds.add(baseId); }
-      if (!additionalIds.has(longId)) { additional.push({ ...model, id: longId, thinkingOptions: thinkingOptions(undefined) }); additionalIds.add(longId); }
-      added += 1;
-    }
-    if (!shownIds.has(longId)) { shown.push(longId); shownIds.add(longId); changed = true; }
-  }
-  if (added > 0 || changed) {
-    await paseo.config.patch({
-      providers: {
-        claude: {
-          additionalModels: additional,
-          shownModels: sortShownModels(shown, additional),
-        },
-      },
-    } as never);
-  }
-  return { added, existing, skipped, errors, sourceFiles, syncedAt };
-}
-
-
