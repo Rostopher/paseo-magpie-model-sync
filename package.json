@@ -1,0 +1,31 @@
+{
+  "name": "paseo-magpie-model-sync",
+  "version": "0.1.0",
+  "description": "Synchronize Magpie Claude Code models into Paseo",
+  "license": "MIT",
+  "type": "module",
+  "files": [
+    "paseo-plugin.json",
+    "README.md",
+    "LICENSE",
+    "OVERVIEW.md",
+    "index.client.tsx",
+    "index.server.ts",
+    "client/",
+    "server/",
+    "shared/"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "@getpaseo/plugin": "^0.22.2",
+    "@types/node": "^22.0.0",
+    "@types/react": "~19.2.0",
+    "react": "19.2.3",
+    "react-native": "0.86.3",
+    "typescript": "^5.9.3",
+    "zod": "^4.4.3"
+  }
+}

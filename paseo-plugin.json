@@ -1,0 +1,6 @@
+{
+  "id": "paseo-magpie-model-sync",
+  "name": "Magpie Claude 模型同步",
+  "description": "把 Magpie 的 Magua 和 TokenHub Claude Code 模型增量同步到 Paseo Claude provider。",
+  "requirements": { "paseo": ">=0.22.2" }
+}
