@@ -1,8 +1,10 @@
 import { homedir } from "node:os";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { PaseoApi } from "@getpaseo/client";
+import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { SyncResult } from "../shared/settings";
+
+type PaseoApi = PluginHandlerContext["paseo"];
 
 const DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export const MIN_SYNC_INTERVAL_MINUTES = 15;
