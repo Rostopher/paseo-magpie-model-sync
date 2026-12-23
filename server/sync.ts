@@ -11,6 +11,10 @@ export type SyncOptions = { settingsPath: string; targetProvider: string; exclud
 
 export const MIN_SYNC_INTERVAL_MINUTES = 15;
 
+const PRIORITY_MODELS = ["claude-opus-5-6", "claude-sonnet-5-6", "claude-sonnet-5-5", "deepseek-v4.1-flash"];
+// 内置 Claude provider 在 config.json 里可以没有条目，patch 会新建
+const BUILTIN_PROVIDER = "claude";
+
 const EFFORT_LABELS: Record<string, string> = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra High", max: "Max" };
 
 function asObject(value: unknown): Record<string, unknown> | null {
@@ -51,6 +55,52 @@ function compilePatterns(patterns: readonly string[]): RegExp[] {
   });
 }
 
+// Magpie 的名称形如「Claude Opus 5.6 · Claude Code · 麻瓜 Claude · Fro magpie」：最前是模型，后面是从内到外经过的 provider。
+// 显示成「来源 · 模型」：来源取最后一个不是 Magpie 中转（名称以 magpie 结尾）的 provider。
+// 菜单本身就是 Claude，所以去掉模型名开头和来源末尾的 Claude。
+export function displayLabel(label: string): string {
+  const [model = "", ...hops] = label.split(/[·•]/).map((part) => part.trim()).filter(Boolean);
+  const shortModel = model.replace(/^Claude\s+/i, "") || model;
+  const source = [...hops].reverse().find((hop) => !/magpie$/i.test(hop));
+  if (!source) return shortModel;
+  return (source.replace(/\s+Claude$/i, "") || source) + " · " + shortModel;
+}
+
+function modelKey(id: string): string {
+  return (id.split("/").pop() ?? id).replace(/\[1m\]$/i, "").toLowerCase();
+}
+
+// 依次排在最前的模型，其余 Claude 模型随后，其他模型最后
+function tier(id: string): number {
+  const key = modelKey(id);
+  const index = PRIORITY_MODELS.findIndex((name) => key.includes(name));
+  if (index !== -1) return index;
+  return key.startsWith("claude-") ? PRIORITY_MODELS.length : PRIORITY_MODELS.length + 1;
+}
+
+// 同一模型的不同来源：TokenHub、WorkBuddy 在前，麻瓜、Qwen 其次
+function sourceRank(id: string): number {
+  const lower = id.toLowerCase();
+  if (lower.includes("tokenhub") || lower.includes("workbuddy")) return 0;
+  if (lower.includes("magua") || lower.includes("qwen")) return 1;
+  return 2;
+}
+
+// 先按模型分组（组的先后看优先级，同级看在 Magpie 列表里第一次出现的位置），组内再按来源
+export function sortModels<T extends { id: string }>(models: readonly T[]): T[] {
+  const firstSeen = new Map<string, number>();
+  models.forEach((model, index) => { const key = modelKey(model.id); if (!firstSeen.has(key)) firstSeen.set(key, index); });
+  const position = (id: string) => firstSeen.get(modelKey(id)) ?? 0;
+  return models
+    .map((model, index) => ({ model, index }))
+    .sort((left, right) =>
+      tier(left.model.id) - tier(right.model.id)
+      || position(left.model.id) - position(right.model.id)
+      || sourceRank(left.model.id) - sourceRank(right.model.id)
+      || left.index - right.index)
+    .map((entry) => entry.model);
+}
+
 // 把 Magpie 写给 Claude Code 的 modelPicker.options 转成 Paseo provider 的 models
 export function buildModels(settings: unknown, excludePatterns: readonly string[]): { models: ProviderModel[]; skipped: number } {
   const root = asObject(settings);
@@ -60,23 +110,27 @@ export function buildModels(settings: unknown, excludePatterns: readonly string[
   const defaultModel = typeof root?.model === "string" ? root.model : "";
   const excludes = compilePatterns(excludePatterns);
   const models: ProviderModel[] = [];
-  const seen = new Set<string>();
+  const seenIds = new Set<string>();
+  const seenLabels = new Set<string>();
   let skipped = 0;
   for (const item of options) {
     const option = asObject(item);
     const id = typeof option?.model === "string" ? option.model.trim() : "";
-    const label = typeof option?.label === "string" && option.label.trim() ? option.label.trim() : id;
-    // 不含 "/" 的是 opus、sonnet 这类别名，由 settings.json 的默认模型变量解析，不单独列出
-    if (!id.includes("/") || seen.has(id) || excludes.some((pattern) => pattern.test(id) || pattern.test(label))) {
+    const rawLabel = typeof option?.label === "string" && option.label.trim() ? option.label.trim() : id;
+    const label = displayLabel(rawLabel);
+    // 不含 "/" 的是 opus、sonnet 这类别名，由 settings.json 的默认模型变量解析，不单独列出。
+    // 名称相同说明是同一个上游模型走了不同路线，只保留 Magpie 列表里靠前的那条。
+    if (!id.includes("/") || seenIds.has(id) || seenLabels.has(label) || excludes.some((pattern) => pattern.test(id) || pattern.test(rawLabel))) {
       skipped += 1;
       continue;
     }
-    seen.add(id);
+    seenIds.add(id);
+    seenLabels.add(label);
     // 末尾的 [1m] 是 Claude Code 的 1M 上下文标记，能力表的键不带它
     const thinking = thinkingOptions(capabilities.get(id.replace(/\[1m\]$/, "").toLowerCase()));
     models.push({ id, label, ...(id === defaultModel ? { isDefault: true } : {}), ...(thinking ? { thinkingOptions: thinking } : {}) });
   }
-  return { models, skipped };
+  return { models: sortModels(models), skipped };
 }
 
 async function readJson(path: string): Promise<unknown> {
@@ -110,16 +164,16 @@ export async function synchronizeMagpieModels(paseo: PaseoApi, options: SyncOpti
   const config = asObject((await paseo.config.get()).config);
   const providers = asObject(config?.providers) ?? asObject(asObject(config?.agents)?.providers);
   const provider = asObject(providers?.[targetProvider]);
-  if (!provider) {
+  if (!provider && targetProvider !== BUILTIN_PROVIDER) {
     return { ...result, errors: [`没有找到 provider「${targetProvider}」，请先在 Paseo 配置里创建它（extends: "claude"，env.ANTHROPIC_BASE_URL 指向 Magpie）`] };
   }
-  const before = modelIds(provider.models);
+  const before = modelIds(provider?.models);
   const beforeIds = new Set(before);
   const nextIds = new Set(built.models.map((model) => model.id));
   result.added = built.models.filter((model) => !beforeIds.has(model.id)).length;
   result.existing = built.models.length - result.added;
   result.removed = before.filter((id) => !nextIds.has(id)).length;
-  if (JSON.stringify(provider.models ?? []) !== JSON.stringify(built.models)) {
+  if (JSON.stringify(provider?.models ?? []) !== JSON.stringify(built.models)) {
     // daemon 按 provider 浅合并 patch：只替换 models，env、label 等保持不变
     await paseo.config.patch({ providers: { [targetProvider]: { models: built.models } } } as never);
   }

@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { buildModels, parseCapabilities, synchronizeMagpieModels } from "../server/sync.ts";
+import { buildModels, displayLabel, parseCapabilities, sortModels, synchronizeMagpieModels } from "../server/sync.ts";
 
 const TARGET = "claude-magpie";
 const DEFAULT_EXCLUDES = ["gpt"];
@@ -20,26 +20,35 @@ const settings = {
   modelPicker: {
     replaceBuiltInOptions: true,
     options: [
-      { model: "fro/magua/claude/claude-sonnet-5-5[1m]", label: "Claude Sonnet 5.5 · 麻瓜 Claude", description: "via magpie" },
-      { model: "fro/codex/gpt-6.3-astra", label: "GPT-6.3 Astra · ChatGPT", description: "via magpie" },
-      { model: "fro/tokenhub/claude-opus-5-6[1m]", label: "Claude Opus 5.6 · TokenHub", description: "via magpie" },
-      { model: "fro/deepseek/deepseek-v4-pro[1M][1m]", label: "DeepSeek V4 Pro [1M] · DeepSeek", description: "via magpie" },
-      { model: "fro/zhipu-2/glm-5.4[1m]", label: "GLM-5.4 · glm-coding-plan", description: "via magpie" },
+      { model: "fro/magua/claude/claude-opus-5-6[1m]", label: "Claude Opus 5.6 · Claude Code · 麻瓜 Claude · Fro magpie", description: "via magpie" },
+      { model: "fro/tokenhub/claude-opus-5-6[1m]", label: "Claude Opus 5.6 · TokenHub · Fro magpie", description: "via magpie" },
+      { model: "fro/codex/gpt-6.3-astra", label: "GPT-6.3 Astra · ChatGPT · Fro magpie", description: "via magpie" },
+      { model: "fro/zhipu-2/glm-5.4[1m]", label: "GLM-5.4 · glm-coding-plan · Fro magpie", description: "via magpie" },
+      { model: "fro/fro-at-evomap/workbuddy-ai/deepseek-v4.1-flash[1m]", label: "DeepSeek V4.1 Flash · WorkBuddy AI · Remote magpie · Fro magpie", description: "via magpie" },
+      { model: "fro/magua/claude/claude-sonnet-5-5[1m]", label: "Claude Sonnet 5.5 · Claude Code · 麻瓜 Claude · Fro magpie", description: "via magpie" },
+      { model: "fro/deepseek/deepseek-v4-pro[1M][1m]", label: "DeepSeek V4 Pro [1M] · DeepSeek · Fro magpie", description: "via magpie" },
+      { model: "fro/example/renamed-model", label: "Proxy of GPT-6 Sol · Example · Fro magpie", description: "via magpie" },
       { model: "magua/claude/claude-haiku-5-5[1m]", label: "Claude Haiku 5.5 · 麻瓜 Claude", description: "via magpie" },
-      { model: "fro/example/renamed-model", label: "Proxy of GPT-6 Sol", description: "via magpie" },
+      { model: "tokenhub/claude-opus-5-6[1m]", label: "Claude Opus 5.6 · TokenHub", description: "via magpie" },
+      { model: "tokenhub/claude-sonnet-5-5[1m]", label: "Claude Sonnet 5.5 · TokenHub", description: "via magpie" },
       { model: "fro/tokenhub/claude-opus-5-6[1m]", label: "Duplicate", description: "via magpie" },
       { model: "opus", label: "Claude Opus 5.6 (Opus)", description: "via magpie" },
     ],
   },
 };
 
-const EXPECTED_IDS = [
-  "fro/magua/claude/claude-sonnet-5-5[1m]",
-  "fro/tokenhub/claude-opus-5-6[1m]",
-  "fro/deepseek/deepseek-v4-pro[1M][1m]",
-  "fro/zhipu-2/glm-5.4[1m]",
-  "magua/claude/claude-haiku-5-5[1m]",
+// 先按模型（优先模型 → 其余 Claude → 其他），同一模型 TokenHub/WorkBuddy 在前
+const EXPECTED = [
+  ["fro/tokenhub/claude-opus-5-6[1m]", "TokenHub · Opus 5.6"],
+  ["fro/magua/claude/claude-opus-5-6[1m]", "麻瓜 · Opus 5.6"],
+  ["tokenhub/claude-sonnet-5-5[1m]", "TokenHub · Sonnet 5.5"],
+  ["fro/magua/claude/claude-sonnet-5-5[1m]", "麻瓜 · Sonnet 5.5"],
+  ["fro/fro-at-evomap/workbuddy-ai/deepseek-v4.1-flash[1m]", "WorkBuddy AI · DeepSeek V4.1 Flash"],
+  ["magua/claude/claude-haiku-5-5[1m]", "麻瓜 · Haiku 5.5"],
+  ["fro/zhipu-2/glm-5.4[1m]", "glm-coding-plan · GLM-5.4"],
+  ["fro/deepseek/deepseek-v4-pro[1M][1m]", "DeepSeek · DeepSeek V4 Pro [1M]"],
 ];
+const EXPECTED_IDS = EXPECTED.map(([id]) => id);
 
 function thinkingIds(model: { thinkingOptions?: Array<{ id: string }> } | undefined): string[] | undefined {
   return model?.thinkingOptions?.map((option) => option.id);
@@ -67,12 +76,45 @@ function fakePaseo(config: unknown) {
   return { paseo, patches };
 }
 
-test("builds provider models from the Magpie picker and drops GPT, aliases and duplicates", () => {
+test("shortens Magpie names to source · model", () => {
+  assert.equal(displayLabel("Claude Opus 5.6 · Claude Code · 麻瓜 Claude · Fro magpie"), "麻瓜 · Opus 5.6");
+  assert.equal(displayLabel("Claude Opus 5.6 · TokenHub · Fro magpie"), "TokenHub · Opus 5.6");
+  assert.equal(displayLabel("Fast · Qoder · Remote magpie · Fro magpie"), "Qoder · Fast");
+  assert.equal(displayLabel("Claude Fable 5.2 · TokenHub"), "TokenHub · Fable 5.2");
+  assert.equal(displayLabel("Claude Opus 5.6 · Fro magpie"), "Opus 5.6");
+  assert.equal(displayLabel("plain/model-id"), "plain/model-id");
+});
+
+test("builds sorted models and drops GPT, aliases, duplicate IDs and duplicate names", () => {
   const { models, skipped } = buildModels(settings, DEFAULT_EXCLUDES);
-  assert.deepEqual(models.map((model) => model.id), EXPECTED_IDS);
-  assert.equal(skipped, 4);
+  assert.deepEqual(models.map((model) => [model.id, model.label]), EXPECTED);
+  assert.equal(skipped, 5);
   assert.deepEqual(models.filter((model) => model.isDefault).map((model) => model.id), ["fro/magua/claude/claude-sonnet-5-5[1m]"]);
-  assert.equal(models[1]?.label, "Claude Opus 5.6 · TokenHub");
+});
+
+test("sorts by model group first, then by source", () => {
+  const ids = [
+    "fro-at-evomap/qoder/ultimate",
+    "fro-at-evomap/qwen/deepseek-v4.1-flash",
+    "magua/claude/claude-sonnet-5-5[1m]",
+    "fro-at-evomap/workbuddy-ai/deepseek-v4.1-flash",
+    "magua/claude/claude-opus-5-5[1m]",
+    "tokenhub/claude-opus-5-6[1m]",
+    "magua/claude/claude-opus-5-6[1m]",
+    "tokenhub/claude-sonnet-5-6[1m]",
+    "tokenhub/claude-opus-5-5[1m]",
+  ];
+  assert.deepEqual(sortModels(ids.map((id) => ({ id }))).map((model) => model.id), [
+    "tokenhub/claude-opus-5-6[1m]",
+    "magua/claude/claude-opus-5-6[1m]",
+    "tokenhub/claude-sonnet-5-6[1m]",
+    "magua/claude/claude-sonnet-5-5[1m]",
+    "fro-at-evomap/workbuddy-ai/deepseek-v4.1-flash",
+    "fro-at-evomap/qwen/deepseek-v4.1-flash",
+    "tokenhub/claude-opus-5-5[1m]",
+    "magua/claude/claude-opus-5-5[1m]",
+    "fro-at-evomap/qoder/ultimate",
+  ]);
 });
 
 test("derives thinking options from the capability table", () => {
@@ -111,12 +153,22 @@ test("does not patch when the settings file is missing", async () => {
   });
 });
 
-test("does not patch when the target provider is missing", async () => {
+test("does not patch when a custom target provider is missing", async () => {
   await withSettingsFile(settings, async (path) => {
     const { paseo, patches } = fakePaseo({ providers: { claude: {} } });
     const result = await synchronizeMagpieModels(paseo, { settingsPath: path, targetProvider: TARGET, excludePatterns: DEFAULT_EXCLUDES });
     assert.match(result.errors.join(""), /claude-magpie/);
     assert.equal(patches.length, 0);
+  });
+});
+
+test("writes the built-in claude provider even without a config entry", async () => {
+  await withSettingsFile(settings, async (path) => {
+    const { paseo, patches } = fakePaseo({ agents: { providers: { codex: {} } } });
+    const result = await synchronizeMagpieModels(paseo, { settingsPath: path, targetProvider: "claude", excludePatterns: DEFAULT_EXCLUDES });
+    assert.deepEqual(result.errors, []);
+    assert.equal(result.added, EXPECTED.length);
+    assert.deepEqual(patches, [{ providers: { claude: { models: buildModels(settings, DEFAULT_EXCLUDES).models } } }]);
   });
 });
 
@@ -144,7 +196,7 @@ test("replaces only the target provider models and reports the changes", async (
     });
     const result = await synchronizeMagpieModels(paseo, { settingsPath: path, targetProvider: TARGET, excludePatterns: DEFAULT_EXCLUDES });
     assert.deepEqual(result.errors, []);
-    assert.deepEqual({ added: result.added, existing: result.existing, removed: result.removed, skipped: result.skipped }, { added: 4, existing: 1, removed: 1, skipped: 4 });
+    assert.deepEqual({ added: result.added, existing: result.existing, removed: result.removed, skipped: result.skipped }, { added: 7, existing: 1, removed: 1, skipped: 5 });
     assert.deepEqual(patches, [{ providers: { [TARGET]: { models: buildModels(settings, DEFAULT_EXCLUDES).models } } }]);
   });
 });
@@ -153,7 +205,7 @@ test("skips the patch when the models are already in sync", async () => {
   await withSettingsFile(settings, async (path) => {
     const { paseo, patches } = fakePaseo({ providers: { [TARGET]: { models: buildModels(settings, DEFAULT_EXCLUDES).models } } });
     const result = await synchronizeMagpieModels(paseo, { settingsPath: path, targetProvider: TARGET, excludePatterns: DEFAULT_EXCLUDES });
-    assert.deepEqual({ added: result.added, existing: result.existing, removed: result.removed }, { added: 0, existing: 5, removed: 0 });
+    assert.deepEqual({ added: result.added, existing: result.existing, removed: result.removed }, { added: 0, existing: EXPECTED_IDS.length, removed: 0 });
     assert.equal(patches.length, 0);
   });
 });

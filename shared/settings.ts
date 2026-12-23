@@ -1,7 +1,7 @@
 import { defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
 
-export const DEFAULT_TARGET_PROVIDER = "claude-magpie";
+export const DEFAULT_TARGET_PROVIDER = "claude";
 
 export const syncResultSchema = z.object({
   added: z.number().int().nonnegative(),

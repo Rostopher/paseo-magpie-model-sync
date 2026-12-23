@@ -1,6 +1,6 @@
 {
   "id": "paseo-magpie-model-sync",
   "name": "Magpie Claude 模型同步",
-  "description": "把 Magpie 写给 Claude Code 的模型列表同步到 Paseo 的独立 Claude provider（默认 claude-magpie），默认排除 GPT 模型。",
+  "description": "把 Magpie 写给 Claude Code 的模型整理成「来源 · 模型」并排好序，同步到 Paseo 的 Claude provider（默认内置 claude），默认排除 GPT 模型。",
   "requirements": { "paseo": ">=0.22.2" }
 }

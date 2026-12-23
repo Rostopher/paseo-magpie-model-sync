@@ -35,9 +35,9 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
         <SettingsSwitch label="启用插件" value={values.enabled} onValueChange={(enabled) => save({ ...values, enabled })} />
         <SettingsSwitch label="自动同步" value={values.autoSync} onValueChange={(autoSync) => save({ ...values, autoSync })} />
         <SettingsInput label="同步间隔（分钟，最小 15）" initialValue={String(values.intervalMinutes)} onChangeText={(text) => { const parsed = Number.parseInt(text, 10); if (Number.isFinite(parsed)) save({ ...values, intervalMinutes: Math.max(15, parsed) }); }} />
-        <SettingsInput label="目标 provider" hint={"Paseo 里由插件维护模型列表的 provider，默认 " + DEFAULT_TARGET_PROVIDER} initialValue={values.targetProvider} onChangeText={(targetProvider) => save({ ...values, targetProvider })} />
+        <SettingsInput label="目标 provider" hint={"由插件维护模型列表的 provider，默认 " + DEFAULT_TARGET_PROVIDER + "（内置 Claude）；填自定义 provider 时要先在 Paseo 配置里建好"} initialValue={values.targetProvider} onChangeText={(targetProvider) => save({ ...values, targetProvider })} />
         <SettingsInput label="Claude Code settings.json" hint="Magpie 写入模型列表的文件，留空使用 ~/.claude/settings.json" initialValue={values.claudeSettingsPath} onChangeText={(claudeSettingsPath) => save({ ...values, claudeSettingsPath })} />
-        <SettingsInput label="排除规则" hint="正则，逗号分隔，不区分大小写；模型 ID 或名称匹配即不同步" initialValue={values.excludePatterns.join(", ")} onChangeText={(text) => save({ ...values, excludePatterns: text.split(",").map((item) => item.trim()).filter(Boolean) })} />
+        <SettingsInput label="排除规则" hint="正则，逗号分隔，不区分大小写；模型 ID 或 Magpie 名称匹配即不同步" initialValue={values.excludePatterns.join(", ")} onChangeText={(text) => save({ ...values, excludePatterns: text.split(",").map((item) => item.trim()).filter(Boolean) })} />
         <SettingsAction label="手动同步" actionLabel="立即同步" onPress={() => { void runSync(); }} disabled={settings.saving} />
       </SettingsCard>
     </SettingsSection>
